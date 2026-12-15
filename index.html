@@ -312,12 +312,8 @@
         전자회로 필기 연습용 모바일 웹앱 · 개인별 성적 저장 및 실시간 공유 지원
     </footer>
 
-    <!-- 1. 실시간 온라인 동기화 모듈 (Firebase Firestore) -->
-    <script type="module">
-        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
-        import { getAuth, signInAnonymously, signInWithCustomToken } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
-        import { getFirestore, doc, setDoc, collection, onSnapshot } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
-
+    <!-- 1. 실시간 온라인 동기화 모듈 (클라우드 설정이 존재할 때만 동적 로드) -->
+    <script>
         window.onlineSync = {
             enabled: false,
             db: null,
@@ -325,13 +321,20 @@
             appId: typeof __app_id !== 'undefined' ? __app_id : 'electronic-circuit-quiz',
             studentsData: [],
             questionStatsMap: {},
-
             async init() {
+                const dot = document.getElementById('online-status-dot');
+                const desc = document.getElementById('online-mode-desc');
+                if (typeof __firebase_config === 'undefined' || !__firebase_config) {
+                    if (dot) dot.className = 'w-2.5 h-2.5 rounded-full bg-slate-400';
+                    if (desc) desc.textContent = '현재 오프라인(단독 실행) 상태이므로 이 스마트폰에 저장된 학생 기록만 표시됩니다.';
+                    return;
+                }
                 try {
-                    if (typeof __firebase_config === 'undefined' || !__firebase_config) {
-                        this.updateConnectionUI(false);
-                        return;
-                    }
+                    const [{ initializeApp }, { getAuth, signInAnonymously, signInWithCustomToken }, { getFirestore, doc, setDoc, collection, onSnapshot }] = await Promise.all([
+                        import("https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js"),
+                        import("https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js"),
+                        import("https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js")
+                    ]);
                     const firebaseConfig = JSON.parse(__firebase_config);
                     const app = initializeApp(firebaseConfig);
                     this.auth = getAuth(app);
@@ -342,70 +345,36 @@
                     } else {
                         await signInAnonymously(this.auth);
                     }
+                    if (!this.auth.currentUser) return;
 
-                    if (!this.auth.currentUser) {
-                        this.updateConnectionUI(false);
-                        return;
-                    }
                     this.enabled = true;
-                    this.updateConnectionUI(true);
-                    this.subscribeRealtimeData();
+                    if (dot) dot.className = 'w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse';
+
+                    const studentsCol = collection(this.db, 'artifacts', this.appId, 'public', 'data', 'student_scores');
+                    onSnapshot(studentsCol, (snapshot) => {
+                        const list = [];
+                        snapshot.forEach(docSnap => list.push({ id: docSnap.id, ...docSnap.data() }));
+                        this.studentsData = list;
+                        if (typeof window.renderOnlineStatsUI === 'function') window.renderOnlineStatsUI();
+                    }, () => {});
+
+                    const qStatsCol = collection(this.db, 'artifacts', this.appId, 'public', 'data', 'question_stats');
+                    onSnapshot(qStatsCol, (snapshot) => {
+                        const map = {};
+                        snapshot.forEach(docSnap => { map[docSnap.id] = docSnap.data(); });
+                        this.questionStatsMap = map;
+                        if (typeof window.renderOnlineStatsUI === 'function') window.renderOnlineStatsUI();
+                    }, () => {});
+
+                    this._firestoreHelpers = { doc, setDoc };
                 } catch (err) {
-                    console.warn("오프라인(기기 단독 저장) 모드로 동작합니다:", err);
-                    this.updateConnectionUI(false);
+                    if (dot) dot.className = 'w-2.5 h-2.5 rounded-full bg-slate-400';
                 }
             },
-
-            updateConnectionUI(isOnline) {
-                const dot = document.getElementById('online-status-dot');
-                const desc = document.getElementById('online-mode-desc');
-                if (dot) {
-                    dot.className = isOnline
-                        ? 'w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse'
-                        : 'w-2.5 h-2.5 rounded-full bg-slate-400';
-                }
-                if (desc && !isOnline) {
-                    desc.textContent = '현재 오프라인(단독 실행) 상태이므로 이 스마트폰에 저장된 학생 기록만 표시됩니다.';
-                }
-            },
-
-            subscribeRealtimeData() {
-                if (!this.enabled || !this.auth.currentUser) return;
-
-                // 1. 전체 학생 점수 및 학습 현황 실시간 구독
-                const studentsCol = collection(this.db, 'artifacts', this.appId, 'public', 'data', 'student_scores');
-                onSnapshot(studentsCol, (snapshot) => {
-                    const list = [];
-                    snapshot.forEach(docSnap => {
-                        list.push({ id: docSnap.id, ...docSnap.data() });
-                    });
-                    this.studentsData = list;
-                    if (typeof window.renderOnlineStatsUI === 'function') {
-                        window.renderOnlineStatsUI();
-                    }
-                }, (error) => {
-                    console.error("학생 순위 구독 오류:", error);
-                });
-
-                // 2. 문항별 전체 정답/오답 통계 실시간 구독
-                const qStatsCol = collection(this.db, 'artifacts', this.appId, 'public', 'data', 'question_stats');
-                onSnapshot(qStatsCol, (snapshot) => {
-                    const map = {};
-                    snapshot.forEach(docSnap => {
-                        map[docSnap.id] = docSnap.data();
-                    });
-                    this.questionStatsMap = map;
-                    if (typeof window.renderOnlineStatsUI === 'function') {
-                        window.renderOnlineStatsUI();
-                    }
-                }, (error) => {
-                    console.error("문항 통계 구독 오류:", error);
-                });
-            },
-
             async syncStudentProfile(studentName, userData) {
-                if (!this.enabled || !this.auth.currentUser || !studentName) return;
+                if (!this.enabled || !this._firestoreHelpers || !studentName) return;
                 try {
+                    const { doc, setDoc } = this._firestoreHelpers;
                     const safeDocId = encodeURIComponent(studentName);
                     const avg = userData.attempts > 0 ? Math.round(userData.totalScoreSum / userData.attempts) : 0;
                     const docRef = doc(this.db, 'artifacts', this.appId, 'public', 'data', 'student_scores', safeDocId);
@@ -418,21 +387,17 @@
                         solvedCount: (userData.solvedIds || []).length,
                         updatedAt: Date.now()
                     }, { merge: true });
-                } catch (e) {
-                    console.error("학생 점수 온라인 동기화 실패:", e);
-                }
+                } catch (e) {}
             },
-
             async recordQuestionAttempt(questionId, isCorrect) {
-                if (!this.enabled || !this.auth.currentUser) return;
+                if (!this.enabled || !this._firestoreHelpers) return;
                 try {
+                    const { doc, setDoc } = this._firestoreHelpers;
                     const qKey = `q_${questionId}`;
                     const existing = this.questionStatsMap[qKey] || { total: 0, wrong: 0 };
                     const newTotal = (existing.total || 0) + 1;
                     const newWrong = (existing.wrong || 0) + (isCorrect ? 0 : 1);
-
                     this.questionStatsMap[qKey] = { questionId, total: newTotal, wrong: newWrong };
-
                     const docRef = doc(this.db, 'artifacts', this.appId, 'public', 'data', 'question_stats', qKey);
                     await setDoc(docRef, {
                         questionId: questionId,
@@ -440,12 +405,9 @@
                         wrong: newWrong,
                         updatedAt: Date.now()
                     }, { merge: true });
-                } catch (e) {
-                    console.error("문항 오답률 동기화 실패:", e);
-                }
+                } catch (e) {}
             }
         };
-
         window.onlineSync.init();
     </script>
 
@@ -954,6 +916,7 @@
         }
 
         function startQuiz(mode) {
+            isOptionSelected = false;
             currentQuizMode = mode;
             const userData = loadUserData();
 
@@ -986,6 +949,7 @@
         }
 
         function loadQuestion() {
+            isOptionSelected = false;
             const currentData = activeQuestions[currentQuestionIndex];
             const total = activeQuestions.length;
 
@@ -1002,86 +966,95 @@
             currentData.options.forEach((optionText, index) => {
                 const btn = document.createElement('button');
                 btn.type = 'button';
-                btn.className = 'w-full text-left p-4 rounded-2xl border-2 border-slate-200 bg-slate-50 hover:bg-blue-50 hover:border-blue-400 active:scale-[0.99] transition-all flex items-start gap-3 font-bold text-base sm:text-lg text-slate-800 cursor-pointer select-none';
+                btn.setAttribute('onclick', `handleOptionClick(${index})`);
+                btn.className = 'w-full text-left p-4 rounded-2xl border-2 border-slate-200 bg-slate-50 hover:bg-blue-50 hover:border-blue-400 active:scale-[0.99] transition-all flex items-start gap-3 font-bold text-base sm:text-lg text-slate-800 cursor-pointer';
                 btn.innerHTML = `
-                    <span class="text-blue-600 font-black shrink-0 pointer-events-none">${optionNumbers[index]}</span>
-                    <span class="leading-snug pointer-events-none">${escapeHtml(optionText)}</span>
+                    <span class="text-blue-600 font-black shrink-0">${optionNumbers[index]}</span>
+                    <span class="leading-snug">${escapeHtml(optionText)}</span>
                 `;
-                btn.addEventListener('click', function () {
-                    selectOption(index, btn);
-                });
                 optionsContainer.appendChild(btn);
             });
         }
 
         let isOptionSelected = false;
 
-        function selectOption(selectedIndex, selectedButton) {
+        function handleOptionClick(selectedIndex) {
             if (isOptionSelected) return;
             isOptionSelected = true;
 
+            const currentData = activeQuestions[currentQuestionIndex];
+            if (!currentData) {
+                isOptionSelected = false;
+                return;
+            }
+
+            const correctIndex = currentData.answer;
+            const isCorrect = Number(selectedIndex) === Number(correctIndex);
+            userResults.push(isCorrect);
+
+            const allButtons = optionsContainer.querySelectorAll('button');
+            allButtons.forEach((btn, idx) => {
+                btn.removeAttribute('onclick');
+                btn.style.pointerEvents = 'none';
+
+                if (idx === correctIndex) {
+                    btn.className = 'w-full text-left p-4 rounded-2xl border-2 border-emerald-500 bg-emerald-50 flex items-start gap-3 font-black text-base sm:text-lg text-emerald-900 shadow-xs';
+                } else if (idx === selectedIndex && !isCorrect) {
+                    btn.className = 'w-full text-left p-4 rounded-2xl border-2 border-rose-500 bg-rose-50 flex items-start gap-3 font-bold text-base sm:text-lg text-rose-900';
+                } else {
+                    btn.className = 'w-full text-left p-4 rounded-2xl border-2 border-slate-100 bg-slate-50/60 opacity-60 flex items-start gap-3 font-medium text-base sm:text-lg text-slate-500';
+                }
+            });
+
+            // 개인별 오답 노트 및 학습 진도 즉시 업데이트
+            let wrongStatusMsg = '';
             try {
-                const currentData = activeQuestions[currentQuestionIndex];
-                const correctIndex = currentData.answer;
-                const isCorrect = selectedIndex === correctIndex;
-                userResults.push(isCorrect);
-
-                const allButtons = optionsContainer.querySelectorAll('button');
-                allButtons.forEach((btn, idx) => {
-                    btn.disabled = true;
-                    btn.classList.remove('hover:bg-blue-50', 'hover:border-blue-400', 'cursor-pointer');
-
-                    if (idx === correctIndex) {
-                        btn.className = 'w-full text-left p-4 rounded-2xl border-2 border-emerald-500 bg-emerald-50 flex items-start gap-3 font-black text-base sm:text-lg text-emerald-900 shadow-xs';
-                    } else if (idx === selectedIndex && !isCorrect) {
-                        btn.className = 'w-full text-left p-4 rounded-2xl border-2 border-rose-500 bg-rose-50 flex items-start gap-3 font-bold text-base sm:text-lg text-rose-900';
-                    } else {
-                        btn.className = 'w-full text-left p-4 rounded-2xl border-2 border-slate-100 bg-slate-50/60 opacity-60 flex items-start gap-3 font-medium text-base sm:text-lg text-slate-500';
-                    }
-                });
-
-                // 개인별 오답 노트 및 학습 진도 즉시 업데이트
                 const userData = loadUserData();
                 if (!userData.solvedIds.includes(currentData.id)) {
                     userData.solvedIds.push(currentData.id);
                 }
 
-                let wrongStatusMsg = '';
                 if (isCorrect) {
                     if (userData.wrongIds.includes(currentData.id)) {
                         userData.wrongIds = userData.wrongIds.filter(id => id !== currentData.id);
                         wrongStatusMsg = ' 🎉 (오답 노트에서 졸업했습니다!)';
                     }
-                    feedbackBox.className = 'mt-6 rounded-2xl p-5 border-2 border-emerald-300 bg-emerald-50/90 fade-in';
-                    feedbackTitle.className = 'font-black text-lg mb-1.5 text-emerald-800';
-                    feedbackTitle.textContent = `⭕ 정답입니다!${wrongStatusMsg}`;
                 } else {
                     if (!userData.wrongIds.includes(currentData.id)) {
                         userData.wrongIds.push(currentData.id);
                     }
-                    feedbackBox.className = 'mt-6 rounded-2xl p-5 border-2 border-rose-300 bg-rose-50/90 fade-in';
-                    feedbackTitle.className = 'font-black text-lg mb-1.5 text-rose-800';
-                    feedbackTitle.textContent = '❌ 아쉽네요! 오답 노트에 자동 저장되었습니다.';
                 }
-
                 saveUserData(userData);
+            } catch (storageErr) {
+                console.warn('저장소 기록 건너뜀:', storageErr);
+            }
 
-                // 온라인 문항별 오답률 집계 반영 (오류가 나더라도 화면 진행을 방해하지 않도록 분리)
-                if (window.onlineSync && window.onlineSync.enabled) {
-                    window.onlineSync.recordQuestionAttempt(currentData.id, isCorrect).catch(() => {});
-                }
+            if (isCorrect) {
+                feedbackBox.className = 'mt-6 rounded-2xl p-5 border-2 border-emerald-300 bg-emerald-50/90 fade-in';
+                feedbackTitle.className = 'font-black text-lg mb-1.5 text-emerald-800';
+                feedbackTitle.textContent = `⭕ 정답입니다!${wrongStatusMsg}`;
+            } else {
+                feedbackBox.className = 'mt-6 rounded-2xl p-5 border-2 border-rose-300 bg-rose-50/90 fade-in';
+                feedbackTitle.className = 'font-black text-lg mb-1.5 text-rose-800';
+                feedbackTitle.textContent = '❌ 아쉽네요! 오답 노트에 자동 저장되었습니다.';
+            }
 
-                feedbackExplanation.innerHTML = `<strong class="text-slate-900">[핵심 해설]</strong> ${escapeHtml(currentData.explanation)}`;
-                feedbackBox.classList.remove('hidden');
+            feedbackExplanation.innerHTML = `<strong class="text-slate-900">[핵심 해설]</strong> ${escapeHtml(currentData.explanation)}`;
+            feedbackBox.classList.remove('hidden');
 
-                if (currentQuestionIndex === activeQuestions.length - 1) {
-                    nextBtn.textContent = '결과 및 점수 확인하기 🏆';
-                } else {
-                    nextBtn.textContent = '다음 문제 →';
-                }
-            } catch (err) {
-                console.error('답안 선택 처리 중 오류:', err);
-                isOptionSelected = false;
+            if (currentQuestionIndex === activeQuestions.length - 1) {
+                nextBtn.textContent = '결과 및 점수 확인하기 🏆';
+            } else {
+                nextBtn.textContent = '다음 문제 →';
+            }
+
+            // 모바일에서 해설 박스와 '다음 문제' 버튼이 화면 아래 잘리지 않도록 부드럽게 스크롤
+            setTimeout(() => {
+                feedbackBox.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+            }, 60);
+
+            if (window.onlineSync && window.onlineSync.enabled) {
+                window.onlineSync.recordQuestionAttempt(currentData.id, isCorrect);
             }
         }
 
@@ -1405,6 +1378,7 @@
         window.loginAsStudent = loginAsStudent;
         window.goHome = goHome;
         window.startQuiz = startQuiz;
+        window.handleOptionClick = handleOptionClick;
         window.nextQuestion = nextQuestion;
         window.openWrongNote = openWrongNote;
         window.openResetModal = openResetModal;
